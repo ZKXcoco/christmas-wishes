@@ -142,7 +142,7 @@ h1{position:absolute;top:max(5.3%,var(--safeTop));left:50%;margin:0;width:min(59
   </div>
   <canvas id="confetti" aria-hidden="true" hidden></canvas>
   <button id="audio" type="button" aria-label="关闭声音" aria-pressed="true">
-    <span class="start-audio" hidden>轻点开启音效</span>
+    <span class="start-audio" hidden>轻点开启音乐</span>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true">
       <path d="M11.5 4.6 6.6 9H3v6h3.6l4.9 4.4z" fill="currentColor" stroke-width="1.2"/>
       <path class="waves" d="M15.5 8.5a5 5 0 0 1 0 7m3-10a9.3 9.3 0 0 1 0 13"/>
@@ -151,7 +151,30 @@ h1{position:absolute;top:max(5.3%,var(--safeTop));left:50%;margin:0;width:min(59
   </button>
 </main>
 <script>
-window.Carols={switchTo(){},score(){}};
+(() => {
+  const track = new Audio('./jingle-bells.ogg');
+  track.loop = true;
+  track.preload = 'none';
+  track.volume = .28;
+  const play = () => {
+    if (track.paused && !track.muted && !document.hidden) track.play().catch(() => {});
+  };
+  for (const event of ['click', 'touchend', 'keydown']) {
+    document.addEventListener(event, play, {passive: true});
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) track.pause();
+    else play();
+  });
+  window.Carols = {
+    switchTo() { play(); },
+    score() {},
+    mute(value) {
+      track.muted = value;
+      if (!value) play();
+    }
+  };
+})();
 
 </script>
 <script>
@@ -327,7 +350,7 @@ window.Carols={switchTo(){},score(){}};
     unlock,
     running:()=>ctx?.state==='running',
     mute(value) {
-      muted = !!value;
+      muted = !!value; window.Carols.mute(muted);
       if (master) master.gain.setTargetAtTime(muted ? 0 : .81, ctx.currentTime, .014);
     },
     shake(progress, intensity) {
@@ -364,7 +387,7 @@ window.Carols={switchTo(){},score(){}};
   }
   const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 
-  function detector(onPulse) {
+  function detector(onPulse, onSample) {
     let gravity, direction, lastSample = -Infinity, stroke = 0, liveUntil = 0;
     return event => {
       const now = event.timeStamp || performance.now();
@@ -385,32 +408,34 @@ window.Carols={switchTo(){},score(){}};
         gravity = gravity.map((g, i) => g + k * (raw[i] - g));
         const g = Math.hypot(...gravity);
         if (g < 1) return;
-        v = [dot(raw, gravity) / g - 9.81, 0, 0];
+        const linear = vector(event.acceleration);
+        v = [linear ? dot(linear, gravity) / g : dot(raw, gravity) / g - g, 0, 0];
       } else {
         // A few browsers only report linear acceleration. Match opposing strokes.
         v = vector(event.acceleration);
         if (!v) return;
       }
 
+      onSample();
       const power = Math.hypot(...v);
-      if (power < 1.35) return;
+      if (power < .85) return;
       const unit = v.map(x => x / power);
       const age = now - stroke;
-      if (!direction || age > 650) {
+      if (!direction || age > 950) {
         direction = unit;
         stroke = now;
         return;
       }
-      if (dot(unit, direction) < -0.5 && age >= 65) {
+      if (dot(unit, direction) < -0.5 && age >= 55) {
         direction = unit;
         stroke = now;
-        liveUntil = now + 230;
+        liveUntil = now + 330;
       }
       if (now < liveUntil) onPulse(Math.min(1, 0.3 + power / 15));
     };
   }
 
-  async function start(onPulse) {
+  async function start(onPulse, onSample = () => {}) {
     stop();
     const id = generation, sensor = window.DeviceMotionEvent;
     if (typeof onPulse !== 'function' || (!sensor && !('ondevicemotion' in window))) return false;
@@ -419,7 +444,7 @@ window.Carols={switchTo(){},score(){}};
         if (await sensor.requestPermission() !== 'granted') return false;
       }
       if (id !== generation) return false;
-      listener = detector(onPulse);
+      listener = detector(onPulse, onSample);
       window.addEventListener('devicemotion', listener);
       return true;
     } catch {
@@ -918,21 +943,26 @@ function initialText(){
   prompt.textContent='摇一摇，开启惊喜';
   tip.textContent=coarse?'轻点后上下摇动 5 秒，或长按瓶身':'点击摇一摇，或长按可乐瓶 5 秒';
 }
+let motionState = 'idle', sampleTimer;
 function activate(){
   if(!accepts()||armed||pending)return;
   sound.unlock();
-  if(!coarse&&!('ontouchstart' in window)){startAuto();return}
-  pending=true;
+
+  pending=true; motionState='waiting';
   motion.start(level=>{
     if(!accepts()||auto||document.hidden)return;
     pulseAt=performance.now();strength=level;
     if(phase==='idle')setPhase('shake');
-  }).then(ok=>{
+  }, () => { motionState='receiving'; }).then(ok=>{
     pending=false;
     if(!accepts()||auto)return;
     armed=ok;
-    if(ok){setPhase('shake');tip.textContent='长按瓶身也可以，或点按钮自动摇动'}
-    else startAuto();
+    setPhase('shake');
+    if (!ok) { motionState='unavailable'; return; }
+    clearTimeout(sampleTimer);
+    sampleTimer=setTimeout(()=>{
+      if (motionState==='waiting') motionState='unavailable';
+    },2400);
   });
 }
 function startAuto(){
@@ -942,9 +972,12 @@ function startAuto(){
 function tap(){
   if(!accepts())return;
   sound.unlock();
-  if(armed||phase==='shake')startAuto();else activate();
+  if(!coarse&&!('ontouchstart' in window)){startAuto();return}
+  if(phase==='shake' && (armed || motionState==='unavailable')) startAuto();
+  else activate();
 }
 function release(){pressID=null;held=false}
+let ignoreClickUntil=0;
 function wirePress(control){
   control.addEventListener('pointerdown',e=>{
     if(!accepts()||auto||pressID!==null||e.button!==0||!e.isPrimary)return;
@@ -953,14 +986,16 @@ function wirePress(control){
   });
   control.addEventListener('pointerup',e=>{
     if(e.pointerId!==pressID)return;
-    const quick=!held&&performance.now()-pressStart<290;release();
-    if(quick)tap();
+    if(held) ignoreClickUntil=performance.now()+450;
+    release();
   });
   for(const type of ['pointercancel','lostpointercapture']){
     control.addEventListener(type,e=>{if(pressID===e.pointerId)release()});
   }
   control.addEventListener('contextmenu',e=>e.preventDefault());
-  control.addEventListener('click',e=>{if(e.detail===0||!window.PointerEvent)tap()});
+  control.addEventListener('click',e=>{
+    if(e.detail===0 || performance.now()>=ignoreClickUntil)tap();
+  });
 }
 wirePress(begin);wirePress(bottle);
 function musicStatus(){
@@ -986,7 +1021,7 @@ function open(){
 function animateShake(dt,now){
   if(pressID!==null&&now-pressStart>=245){held=true;if(phase==='idle')setPhase('shake')}
   if(phase!=='shake')return;
-  const impulse=held||auto?1:now-pulseAt<400?max(.6,strength):0;
+  const impulse=held||auto?1:now-pulseAt<530?max(.6,strength):0;
   if(impulse)shake=min(5,shake+dt);
   amp=mix(amp,impulse,min(1,dt*16));
   const p=shake/5;
@@ -1000,7 +1035,9 @@ function animateShake(dt,now){
   const msg=auto||held?'摇动中':impulse?'继续摇一摇':shake>0?'继续摇动':'上下摇动手机';
   const label=msg+' · '+max(1,Math.ceil(5-shake))+' 秒';
   if(prompt.textContent!==label)prompt.textContent=label;
-  const help=auto?'气泡正在往上冒…':held?'继续按住可乐瓶或按钮':armed?'也可长按瓶身，或点按钮自动摇动':'继续长按瓶身，或点按钮自动摇动';
+  const help=auto?'气泡正在往上冒…':held?'继续按住可乐瓶或按钮':motionState==='unavailable'?'未收到运动数据，可长按瓶身或点击按钮':
+    motionState==='waiting'?'正在检测运动传感器…':
+    armed?'上下来回摇约 5 秒，也可长按瓶身':'继续长按瓶身，或点按钮自动摇动';
   if(tip.textContent!==help)tip.textContent=help;
   if(shake>=5)open();
 }
@@ -1027,7 +1064,7 @@ star.addEventListener('click',()=>{
 });
 function replay(){
   sound.reset();motion.stop();release();shake=amp=0;burstTime=flow=-1;pulseAt=-9999;
-  auto=armed=pending=false;playedMagic=false;setPhase('idle');geometry(0);
+  auto=armed=pending=false;clearTimeout(sampleTimer);motionState='idle';playedMagic=false;setPhase('idle');geometry(0);
   $('dusk').style.opacity=0;cap.removeAttribute('style');heading.removeAttribute('style');
   fill.style.transform='scaleX(0)';initialText();$('notice').textContent='';
   bottle.disabled=false;dock.hidden=false;$('letter').hidden=true;$('confetti').hidden=true;
